@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>n進数コンバータ（修正版）</title>
+  <style>
+    :root{--bg:#0f1724;--card:#0b1220;--accent:#7dd3fc;--muted:#94a3b8;--glass:rgba(255,255,255,0.04)}
+    *{box-sizing:border-box;font-family:Inter,system-ui,Helvetica,Arial;margin:0}
+    body{background:linear-gradient(180deg,#071029 0%, #07142a 100%);color:#e6eef6;padding:28px;min-height:100vh}
+    .wrap{max-width:920px;margin:0 auto}
+    header{display:flex;align-items:center;gap:14px;margin-bottom:18px}
+    header h1{font-size:20px;margin:0}
+    .card{background:linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01));border-radius:12px;padding:18px;box-shadow:0 6px 18px rgba(2,6,23,0.6);}
+    .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+    label{display:block;font-size:13px;color:var(--muted);margin-bottom:6px}
+    input[type=text], input[type=number]{width:100%;padding:10px;border-radius:8px;border:1px solid rgba(255,255,255,0.04);background:transparent;color:inherit}
+    .controls{display:flex;gap:8px;margin-top:8px}
+    button{background:var(--accent);border:none;padding:10px 12px;border-radius:8px;color:#042029;font-weight:600;cursor:pointer}
+    button.secondary{background:transparent;color:var(--accent);border:1px solid rgba(125,211,252,0.12)}
+    .output{margin-top:12px;padding:12px;border-radius:10px;background:var(--glass);font-family:SFMono-Regular, Menlo, Monaco, monospace;word-break:break-all}
+    .steps{margin-top:12px;padding:12px;border-radius:10px;background:rgba(255,255,255,0.03);font-size:13px;line-height:1.5;white-space:pre-wrap;max-height:220px;overflow:auto}
+    .history{margin-top:12px;display:flex;flex-direction:column;gap:6px}
+    .history-item{padding:8px;border-radius:8px;background:rgba(255,255,255,0.02);font-family:SFMono-Regular,monospace}
+    .small{font-size:12px;color:var(--muted)}
+    .swap{display:inline-flex;align-items:center;justify-content:center;padding:8px;border-radius:8px;background:rgba(255,255,255,0.02);cursor:pointer}
+    .error-bubble{background:#ffefc7;color:#3a2b00;padding:8px;border-radius:8px;margin-top:8px;color:#3a2b00;font-weight:600}
+    @media (max-width:720px){.grid{grid-template-columns:1fr}}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>n進数 ⇄ m進数 コンバータ（修正版）</h1>
+      <div class="small">キーボードで進数指定可能。リアルタイム表示＆変換ステップ付き。</div>
+    </header>
+
+    <div class="card">
+      <div class="grid">
+        <div>
+          <label for="inputNumber">変換元の数</label>
+          <input id="inputNumber" type="text" placeholder="例: -1A.F (16進数)" value="101.101" />
+        </div>
+        <div>
+          <label>基数</label>
+          <div style="display:flex;gap:8px;align-items:center">
+            <div style="flex:1">
+              <label for="fromBase" class="small">From (2〜36)</label>
+              <input id="fromBase" type="number" min="2" max="36" value="2" />
+            </div>
+            <div class="swap" id="swapBtn" title="入れ替え">⇄</div>
+            <div style="flex:1">
+              <label for="toBase" class="small">To (2〜36)</label>
+              <input id="toBase" type="number" min="2" max="36" value="10" />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="controls">
+        <button id="convertBtn">変換（手動）</button>
+        <button class="secondary" id="copyBtn">コピー</button>
+        <button class="secondary" id="clearBtn">クリア</button>
+        <div style="margin-left:auto" class="small">小数精度
+          <input id="precision" type="number" value="12" min="0" max="60" style="width:84px;margin-left:8px;padding:6px;border-radius:6px;background:transparent;border:1px solid rgba(255,255,255,0.03)"/>
+        </div>
+      </div>
+
+      <div id="errorBubble" class="error-bubble" style="display:none"></div>
+      <div class="output" id="outputArea">ここに結果が表示されます。</div>
+      <div class="steps" id="stepArea">（変換ステップが表示されます）</div>
+      <div class="history" id="history"></div>
+    </div>
+  </div>
+
+  <script>
+    // 安全に動くように整理した変換スクリプト
+    const DIGITS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+    const funnyErrors = [
+      '数字の妖精がサボりました。入力を見直してください。',
+      '進数の神「その文字はワシでも扱えん」',
+      '桁が反乱を起こしました！落ち着いて入力し直してください。',
+      '未知のシンボルを召喚しようとしています…。',
+      '36進数にそれは無理です。Zの先は無です。'
+    ];
+    const rndError = () => funnyErrors[Math.floor(Math.random() * funnyErrors.length)];
+
+    function showError(msg){
+      const eb = document.getElementById('errorBubble');
+      eb.textContent = msg;
+      eb.style.display = 'block';
+      setTimeout(()=>{ eb.style.display = 'none'; }, 2400);
+    }
+
+    function charToVal(c){ const u=c.toUpperCase(); const i=DIGITS.indexOf(u); return i>=0?i:NaN; }
+    function valToChar(v){ return DIGITS[v] || '?'; }
+
+    // 整数部 -> BigInt（手順を steps に push）
+    function integerPartToBigInt(str, base, steps){
+      let s = str.replace(/^\+/, '');
+      if(s === '') return 0n;
+      let result = 0n;
+      for(const ch of s){
+        const val = charToVal(ch);
+        if(isNaN(val) || val >= base) throw new Error(rndError());
+        steps.push(`${result} * ${base} + ${val}  => ${ (result * BigInt(base) + BigInt(val)) }`);
+        result = result * BigInt(base) + BigInt(val);
+      }
+      return result;
+    }
+
+    // 小数部 -> Number
+    function fractionPartToNumber(str, base, steps){
+      let denom = 1;
+      let sum = 0;
+      for(let i=0;i<str.length;i++){
+        const v = charToVal(str[i]);
+        if(isNaN(v) || v >= base) throw new Error(rndError());
+        denom *= base;
+        const add = v / denom;
+        steps.push(`${v} / ${base}^${i+1} = ${add}`);
+        sum += add;
+      }
+      return sum;
+    }
+
+    function bigIntToBaseString(n, base, steps){
+      if(n === 0n) return '0';
+      let neg = n < 0n;
+      if(neg) n = -n;
+      let out = '';
+      while(n > 0n){
+        const rem = Number(n % BigInt(base));
+        steps.push(`${n} ÷ ${base} → 余り ${rem}`);
+        out = valToChar(rem) + out;
+        n = n / BigInt(base);
+      }
+      return (neg?'-':'') + out;
+    }
+
+    function fractionNumberToBase(frac, base, precision, steps){
+      if(precision === 0) return '';
+      let s = '';
+      let x = frac;
+      for(let i=0;i<precision;i++){
+        x *= base;
+        const digit = Math.floor(x + 1e-12);
+        steps.push(`${(x).toFixed(12)} -> digit ${digit}`);
+        s += valToChar(digit);
+        x -= digit;
+        if(x <= 1e-15) break;
+      }
+      return s;
+    }
+
+    function convertNumber(sourceStr, fromBase, toBase, precision, stepLog){
+      sourceStr = sourceStr.trim();
+      if(sourceStr === '') return '';
+      let neg = false;
+      if(sourceStr.startsWith('-')){ neg = true; sourceStr = sourceStr.slice(1); }
+      else if(sourceStr.startsWith('+')) sourceStr = sourceStr.slice(1);
+
+      const parts = sourceStr.split(/[.,]/);
+      const intPart = parts[0] === '' ? '0' : parts[0];
+      const fracPart = parts[1] || '';
+
+      stepLog.push('--- 整数部の計算 ---');
+      const intBig = integerPartToBigInt(intPart, fromBase, stepLog);
+
+      let fracNumber = 0;
+      if(fracPart.length > 0){
+        stepLog.push('--- 小数部の計算 ---');
+        fracNumber = fractionPartToNumber(fracPart, fromBase, stepLog);
+      }
+
+      stepLog.push(`--- ${toBase}進への再構成（整数部） ---`);
+      let intOut = bigIntToBaseString(intBig, toBase, stepLog);
+      if(intOut === '') intOut = '0';
+
+      stepLog.push(`--- ${toBase}進への再構成（小数部） ---`);
+      let fracOut = '';
+      if(fracPart.length > 0 && precision > 0){
+        fracOut = fractionNumberToBase(fracNumber, toBase, precision, stepLog);
+      }
+
+      const sign = (neg && (intOut !== '0' || fracOut !== '')) ? '-' : '';
+      return sign + intOut + (fracOut ? '.' + fracOut : '');
+    }
+
+    // DOM elements
+    const inputEl = document.getElementById('inputNumber');
+    const fromBaseEl = document.getElementById('fromBase');
+    const toBaseEl = document.getElementById('toBase');
+    const convertBtn = document.getElementById('convertBtn');
+    const outputArea = document.getElementById('outputArea');
+    const stepArea = document.getElementById('stepArea');
+    const copyBtn = document.getElementById('copyBtn');
+    const clearBtn = document.getElementById('clearBtn');
+    const precisionEl = document.getElementById('precision');
+    const historyEl = document.getElementById('history');
+    const swapBtn = document.getElementById('swapBtn');
+
+    function clampBase(val){
+      val = Number(val) || 10;
+      if(val < 2) return 2;
+      if(val > 36) return 36;
+      return Math.floor(val);
+    }
+
+    function pushHistory(input, fromB, output, toB){
+      const el = document.createElement('div');
+      el.className = 'history-item';
+      el.textContent = `${input} (base ${fromB}) → ${output} (base ${toB})`;
+      historyEl.prepend(el);
+      if(historyEl.children.length > 12) historyEl.removeChild(historyEl.lastChild);
+    }
+
+    function showResult(){
+      // validate base inputs
+      const fromB = clampBase(fromBaseEl.value);
+      const toB = clampBase(toBaseEl.value);
+      fromBaseEl.value = fromB;
+      toBaseEl.value = toB;
+      const prec = Math.min(60, Math.max(0, Number(precisionEl.value) || 12));
+
+      const s = inputEl.value;
+      if(!s){
+        outputArea.textContent = '';
+        stepArea.textContent = '(入力が空です)';
+        return;
+      }
+
+      try{
+        const steps = [];
+        const res = convertNumber(s, fromB, toB, prec, steps);
+        outputArea.textContent = res;
+        stepArea.textContent = steps.join('\n');
+      }catch(e){
+        outputArea.textContent = 'エラー: ' + e.message;
+        stepArea.textContent = '(エラーのためステップなし)';
+        showError(e.message);
+      }
+    }
+
+    // events
+    inputEl.addEventListener('input', showResult);
+    fromBaseEl.addEventListener('input', showResult);
+    toBaseEl.addEventListener('input', showResult);
+    precisionEl.addEventListener('input', showResult);
+
+    convertBtn.addEventListener('click', ()=>{
+      showResult();
+      // 履歴に追加（成功時）
+      const out = outputArea.textContent || '';
+      if(out && !out.startsWith('エラー')){
+        pushHistory(inputEl.value, fromBaseEl.value, out, toBaseEl.value);
+      }
+    });
+
+    copyBtn.addEventListener('click', async ()=>{
+      const text = outputArea.textContent || '';
+      try{
+        await navigator.clipboard.writeText(text);
+        copyBtn.textContent = 'コピー済み';
+        setTimeout(()=>copyBtn.textContent = 'コピー', 900);
+      }catch(e){
+        showError('クリップボードに書き込めませんでした');
+      }
+    });
+
+    clearBtn.addEventListener('click', ()=>{
+      inputEl.value = '';
+      outputArea.textContent = '';
+      stepArea.textContent = '(変換ステップが表示されます)';
+    });
+
+    swapBtn.addEventListener('click', ()=>{
+      const tmp = fromBaseEl.value;
+      fromBaseEl.value = toBaseEl.value;
+      toBaseEl.value = tmp;
+      // 出力を入力へ戻す（エラーでなければ）
+      const out = outputArea.textContent || '';
+      if(out && !out.startsWith('エラー')){
+        inputEl.value = out;
+      }
+      showResult();
+    });
+
+    // Enterでの変換
+    inputEl.addEventListener('keydown', (e)=>{ if(e.key === 'Enter') convertBtn.click(); });
+
+    // 初期表示
+    document.addEventListener('DOMContentLoaded', ()=>{ showResult(); });
+  </script>
+</body>
+</html>
